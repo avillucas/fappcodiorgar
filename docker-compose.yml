@@ -1,4 +1,21 @@
 services:
+  web-dev:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: dev
+    image: fappcodiorgar-web-dev:latest
+    profiles:
+      - dev
+    environment:
+      VITE_GTM_ID: ${VITE_GTM_ID:-GTM-M45MJP52}
+      VITE_USE_POLLING: "true"
+    ports:
+      - "3000:3000"
+    volumes:
+      - .:/app
+      - /app/node_modules
+
   web:
     build:
       context: .
