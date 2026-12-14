@@ -9,6 +9,9 @@
   RewriteRule ^api/v1/blog/?$ api/v1/blog/index.php [L,QSA]
   RewriteRule ^api/v1/blog/(?!index\.php$)([^/]+)/?$ api/v1/blog/index.php?id=$1 [L,QSA]
 
+  # Editor por voz: sesión del dispositivo y tokens efímeros de Gemini
+  RewriteRule ^api/v1/editor/(login|logout|session|gemini-token)/?$ api/v1/editor/index.php?action=$1 [L,QSA]
+
   # Si el archivo o carpeta solicitada existe fisicamente, servirla directamente
   RewriteCond %{REQUEST_FILENAME} -f [OR]
   RewriteCond %{REQUEST_FILENAME} -d

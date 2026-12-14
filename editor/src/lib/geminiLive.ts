@@ -11,12 +11,17 @@
  *  <- goAway / sessionResumptionUpdate (reconexión transparente)
  *
  * `realtimeInput.mediaChunks` está deprecado en la API actual: se usa `audio`.
+ *
+ * Seguridad: el navegador nunca ve la GEMINI_API_KEY. Antes de cada conexión
+ * pide al servidor de FAPPCODI un token efímero (un uso, minutos de vida) y se
+ * conecta al endpoint "Constrained" con ?access_token=.
  */
 
 import { FUNCTION_DECLARATIONS } from './tools';
+import type { GeminiAccess } from './editorSession';
 
 const LIVE_URL =
-  'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+  'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 
 export interface FunctionCall {
   id: string;
@@ -31,8 +36,8 @@ export interface FunctionResponse {
 }
 
 export interface LiveOptions {
-  apiKey: string;
-  model: string;
+  /** Pide al servidor un token efímero nuevo (para cada conexión o reconexión). */
+  getAccess: () => Promise<GeminiAccess>;
   voiceName: string;
   languageCode?: string;
   systemInstruction: string;
@@ -57,6 +62,7 @@ export class GeminiLiveClient {
   private closedByUser = false;
   private resumeHandle: string | null = null;
   private reconnectAttempts = 0;
+  private model = '';
 
   constructor(private options: LiveOptions, private handlers: LiveHandlers) {}
 
@@ -66,11 +72,21 @@ export class GeminiLiveClient {
 
   connect(): void {
     this.closedByUser = false;
-    this.open();
+    void this.open();
   }
 
-  private open(): void {
-    const ws = new WebSocket(`${LIVE_URL}?key=${encodeURIComponent(this.options.apiKey)}`);
+  private async open(): Promise<void> {
+    let access: GeminiAccess;
+    try {
+      access = await this.options.getAccess();
+    } catch (err) {
+      if (!this.closedByUser) this.handlers.onClosed((err as Error).message || 'No se pudo obtener acceso a Gemini.');
+      return;
+    }
+    if (this.closedByUser) return;
+    this.model = access.model;
+
+    const ws = new WebSocket(`${LIVE_URL}?access_token=${encodeURIComponent(access.token)}`);
     this.ws = ws;
     this.ready = false;
 
@@ -89,7 +105,7 @@ export class GeminiLiveClient {
       if (this.resumeHandle && this.reconnectAttempts < 3 && event.code !== 1007 && event.code !== 1008) {
         this.reconnectAttempts++;
         this.handlers.onReconnecting();
-        setTimeout(() => !this.closedByUser && this.open(), 300 * this.reconnectAttempts);
+        setTimeout(() => !this.closedByUser && void this.open(), 300 * this.reconnectAttempts);
         return;
       }
       this.handlers.onClosed(describeClose(event));
@@ -104,7 +120,7 @@ export class GeminiLiveClient {
 
     return {
       setup: {
-        model: this.options.model.startsWith('models/') ? this.options.model : `models/${this.options.model}`,
+        model: this.model.startsWith('models/') ? this.model : `models/${this.model}`,
         generationConfig: {
           responseModalities: ['AUDIO'],
           speechConfig,
@@ -163,8 +179,9 @@ export class GeminiLiveClient {
       const old = this.ws;
       this.reconnectAttempts++;
       this.handlers.onReconnecting();
-      this.open();
+      this.ws = null; // el onclose del socket viejo no debe disparar otra reconexión
       old?.close(1000, 'goAway');
+      void this.open();
     }
   }
 
@@ -206,8 +223,8 @@ export class GeminiLiveClient {
 
 function describeClose(event: CloseEvent): string {
   const reason = (event.reason || '').toLowerCase();
-  if (reason.includes('api key') || reason.includes('api_key') || reason.includes('permission')) {
-    return 'La clave de Gemini no es válida o no tiene permisos. Revisá la configuración.';
+  if (reason.includes('token') || reason.includes('api key') || reason.includes('permission')) {
+    return 'Gemini rechazó el acceso. Si se repite, avisale al equipo técnico.';
   }
   if (reason.includes('model')) return 'El modelo de Gemini configurado no está disponible. Revisá la configuración.';
   if (reason.includes('quota') || reason.includes('exhausted')) return 'Se agotó la cuota de Gemini de la cuenta.';

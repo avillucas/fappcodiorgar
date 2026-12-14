@@ -66,15 +66,40 @@ atómica) y se ven al instante. El deploy excluye ese archivo
 > No hay copia en git: hacé backup de `data/posts.json` por FTP o con los
 > backups del hosting. La carpeta `data/` debe ser escribible por PHP.
 
-Secretos del repositorio:
+Secretos del repositorio (Settings → Secrets and variables → Actions). Viven
+sólo en GitHub y en el servidor; nunca en el navegador ni en el bundle:
 
 ```sh
-gh secret set BLOG_API_TOKEN            # p. ej.: openssl rand -hex 32
+gh secret set BLOG_API_TOKEN            # openssl rand -hex 32  (Bearer para agentes/integraciones)
 gh secret set BLOG_API_TOKEN_PREVIOUS   # opcional, sólo durante una rotación
+gh secret set GEMINI_API_KEY            # clave de Google AI Studio de la cuenta de Silvio
+gh secret set EDITOR_SESSION_SECRET     # openssl rand -hex 32  (firma de la cookie del editor)
+gh secret set EDITOR_PASSWORD_HASH      # hash bcrypt de la contraseña de vinculación (abajo)
+gh variable set EDITOR_GEMINI_MODEL --body gemini-4-live   # opcional, no secreto
 ```
 
-El workflow genera `api/v1/blog/config.local.php` con esos valores al
-desplegar (bloqueado por `.htaccess`, fuera de git y del bundle).
+Generar el hash de la contraseña de vinculación (la contraseña en sí no se
+guarda en ningún lado):
+
+```sh
+read -rs PASS && docker run --rm -e PASS="$PASS" php:8.4-cli \
+  php -r 'echo password_hash(getenv("PASS"), PASSWORD_DEFAULT);' | gh secret set EDITOR_PASSWORD_HASH
+```
+
+El workflow genera `api/config.local.php` con esos valores al desplegar
+(bloqueado por `.htaccess`, fuera de git y del bundle) y aborta si alguno
+aparece dentro de `dist/`.
+
+### Editor por voz: cómo se protegen las claves
+
+- `GEMINI_API_KEY` nunca llega al navegador: `/api/v1/editor/gemini-token`
+  pide a Google un **token efímero** (1 uso, 2 min para iniciar, 30 min de
+  vida) y el editor se conecta con él a Gemini Live.
+- `BLOG_API_TOKEN` tampoco: el editor guarda notas con la cookie de sesión.
+- El dispositivo de Silvio se vincula una vez con la contraseña: queda una
+  cookie `HttpOnly; SameSite=Strict` firmada (180 días). 5 intentos fallidos
+  bloquean el login 15 minutos.
+- Revocar todos los dispositivos: cambiar `EDITOR_SESSION_SECRET` y desplegar.
 
 Rotar el token sin corte: copiar el token actual a `BLOG_API_TOKEN_PREVIOUS`,
 cargar uno nuevo en `BLOG_API_TOKEN`, desplegar, migrar los clientes y luego

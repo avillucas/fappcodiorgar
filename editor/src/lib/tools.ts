@@ -21,9 +21,9 @@ const CONFIRMED_SCHEMA = {
 
 const POST_FIELDS = {
   title: { type: 'STRING', description: 'Título de la nota, breve y claro.' },
-  date: { type: 'STRING', description: 'Fecha de la nota en formato YYYY-MM-DD. Si Silvio no la indica, omitila (se usa la fecha de hoy).' },
+  date: { type: 'STRING', description: 'Fecha de publicación en formato YYYY-MM-DD. Si Silvio no indica otra, la fecha de hoy.' },
   header: { type: 'STRING', description: 'Copete: una o dos oraciones que resumen la nota.' },
-  featured_image: { type: 'STRING', description: 'URL de la imagen destacada (https://...). Omitir si no hay.' },
+  featured_image: { type: 'STRING', description: 'URL absoluta de la imagen destacada. Cadena vacía "" si no hay.' },
   status: STATUS_SCHEMA,
   markdown_content: {
     type: 'STRING',
@@ -55,11 +55,11 @@ export const FUNCTION_DECLARATIONS = [
   {
     name: 'createBlogPost',
     description:
-      'POST /api/v1/blog. Crea una nota nueva. Requiere title, header y markdown_content, y confirmación explícita previa de Silvio.',
+      'POST /api/v1/blog. Crea una nota nueva. Requiere title, date, header y markdown_content, y confirmación explícita previa de Silvio.',
     parameters: {
       type: 'OBJECT',
       properties: { ...POST_FIELDS, confirmed: CONFIRMED_SCHEMA },
-      required: ['title', 'header', 'markdown_content', 'confirmed'],
+      required: ['title', 'date', 'header', 'markdown_content', 'confirmed'],
     },
   },
   {

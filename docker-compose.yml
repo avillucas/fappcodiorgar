@@ -47,6 +47,12 @@ services:
     environment:
       BLOG_API_TOKEN: ${BLOG_API_TOKEN:-dev-local-token}
       BLOG_API_TOKEN_PREVIOUS: ${BLOG_API_TOKEN_PREVIOUS:-}
+      # Editor por voz: la clave de Gemini sólo existe en el servidor.
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_API_BASE_URL: ${GEMINI_API_BASE_URL:-https://generativelanguage.googleapis.com}
+      EDITOR_PASSWORD_HASH: ${EDITOR_PASSWORD_HASH:-}
+      EDITOR_SESSION_SECRET: ${EDITOR_SESSION_SECRET:-}
+      EDITOR_GEMINI_MODEL: ${EDITOR_GEMINI_MODEL:-gemini-4-live}
     expose:
       - "9000"
     volumes:

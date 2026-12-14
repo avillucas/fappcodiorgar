@@ -4,7 +4,8 @@ import { createAudioContext, MicRecorder, PcmPlayer } from './audio/audio';
 import { FunctionCall, FunctionResponse, GeminiLiveClient } from './lib/geminiLive';
 import { executeTool, TOOL_PROGRESS } from './lib/blogApi';
 import { buildSystemInstruction } from './lib/systemPrompt';
-import { clearSettings, DEFAULT_SETTINGS, EditorSettings, isConfigured, loadSettings, saveSettings } from './lib/settings';
+import { EditorSettings, loadSettings, saveSettings } from './lib/settings';
+import { checkSession, EditorApiError, fetchGeminiAccess } from './lib/editorSession';
 
 type Phase = 'idle' | 'connecting' | 'active';
 
@@ -15,7 +16,9 @@ interface TranscriptEntry {
 
 export default function App() {
   const [settings, setSettings] = useState<EditorSettings>(loadSettings);
-  const [settingsOpen, setSettingsOpen] = useState(() => !isConfigured(loadSettings()));
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  /** null = consultando al servidor si este dispositivo está vinculado. */
+  const [linked, setLinked] = useState<boolean | null>(null);
   const [phase, setPhase] = useState<Phase>('idle');
   const [speaking, setSpeaking] = useState(false);
   const [status, setStatus] = useState('');
@@ -88,8 +91,8 @@ export default function App() {
   const start = useCallback(async () => {
     setAlert('');
     const current = settingsRef.current;
-    if (!isConfigured(current)) {
-      announce('Falta configurar el editor.');
+    if (!linked) {
+      announce('Este dispositivo no está vinculado al editor.');
       setSettingsOpen(true);
       return;
     }
@@ -105,8 +108,15 @@ export default function App() {
 
     const client = new GeminiLiveClient(
       {
-        apiKey: current.geminiApiKey,
-        model: current.model,
+        getAccess: () =>
+          fetchGeminiAccess().catch((err) => {
+            // Sesión vencida o revocada: pedir de nuevo la vinculación.
+            if (err instanceof EditorApiError && err.status === 401) {
+              setLinked(false);
+              setSettingsOpen(true);
+            }
+            throw err;
+          }),
         voiceName: current.voiceName,
         languageCode: current.languageCode,
         systemInstruction: buildSystemInstruction(),
@@ -153,7 +163,7 @@ export default function App() {
     } catch {
       /* opcional */
     }
-  }, [addTranscript, announce, handleToolCalls, teardown]);
+  }, [addTranscript, announce, handleToolCalls, linked, teardown]);
 
   const stop = useCallback(() => {
     session.current?.client.sendAudioStreamEnd();
@@ -162,6 +172,14 @@ export default function App() {
   }, [announce, teardown]);
 
   useEffect(() => () => teardown(), [teardown]);
+
+  // ¿Está vinculado este dispositivo? (la cookie HttpOnly no es legible desde JS)
+  useEffect(() => {
+    void checkSession().then((ok) => {
+      setLinked(ok);
+      if (!ok) setSettingsOpen(true);
+    });
+  }, []);
 
   const active = phase !== 'idle';
   const buttonLabel = active ? 'Detener conversación' : 'Hablar con el editor';
@@ -209,18 +227,15 @@ export default function App() {
 
       <SettingsDialog
         open={settingsOpen}
+        linked={linked === true}
         settings={settings}
+        onLinkedChange={setLinked}
         onClose={() => setSettingsOpen(false)}
         onSave={(next) => {
           saveSettings(next);
           setSettings(loadSettings());
           setSettingsOpen(false);
-          announce('Configuración guardada.');
-        }}
-        onClear={() => {
-          clearSettings();
-          setSettings({ ...DEFAULT_SETTINGS });
-          announce('Configuración borrada de este dispositivo.');
+          announce('Preferencias guardadas.');
         }}
       />
     </main>

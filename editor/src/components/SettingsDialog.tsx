@@ -1,118 +1,143 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { DEFAULT_SETTINGS, EditorSettings } from '../lib/settings';
+import { linkDevice, unlinkDevice } from '../lib/editorSession';
 
 interface Props {
   open: boolean;
+  linked: boolean;
   settings: EditorSettings;
+  onLinkedChange: (linked: boolean) => void;
   onSave: (settings: EditorSettings) => void;
-  onClear: () => void;
   onClose: () => void;
 }
 
-type FieldKey = keyof EditorSettings;
-
-const FIELDS: { key: FieldKey; label: string; hint: string; secret?: boolean; type?: string }[] = [
-  { key: 'geminiApiKey', label: 'Clave de la API de Gemini (GEMINI_API_KEY)', hint: 'Clave de Google AI Studio de la cuenta de Silvio. Se guarda sólo en este dispositivo.', secret: true },
-  { key: 'blogApiToken', label: 'Token de la API del blog (BLOG_API_TOKEN)', hint: 'El mismo valor cargado en el servidor. Se guarda sólo en este dispositivo.', secret: true },
-  { key: 'apiBaseUrl', label: 'URL base de la API del blog', hint: 'Normalmente /api/v1/blog (mismo sitio).', type: 'text' },
-  { key: 'model', label: 'Modelo de Gemini Live', hint: `Por defecto ${DEFAULT_SETTINGS.model}.` },
-  { key: 'voiceName', label: 'Voz de Gemini', hint: `Nombre de una voz prediseñada, por ejemplo ${DEFAULT_SETTINGS.voiceName}.` },
-  { key: 'languageCode', label: 'Código de idioma de la voz (opcional)', hint: 'Por ejemplo es-US. Dejalo vacío para que el modelo lo detecte solo.' },
-];
-
-/** Verifica el token sin modificar nada: PUT a un id inexistente debe dar 404 (token válido) o 401. */
-async function testBlogToken(s: EditorSettings): Promise<string> {
-  const base = s.apiBaseUrl.replace(/\/+$/, '');
-  try {
-    const res = await fetch(`${base}/prueba-de-token-editor-inexistente`, {
-      method: 'PUT',
-      headers: { Authorization: `Bearer ${s.blogApiToken}`, 'Content-Type': 'application/json' },
-      body: '{}',
-    });
-    if (res.status === 404) return 'Conexión correcta: la API del blog acepta el token.';
-    if (res.status === 401) return 'La API del blog rechazó el token. Revisalo.';
-    return `La API del blog respondió HTTP ${res.status}. Revisá la URL base.`;
-  } catch {
-    return 'No se pudo conectar con la API del blog. Revisá la URL base y la conexión.';
-  }
-}
-
-export const SettingsDialog: React.FC<Props> = ({ open, settings, onSave, onClear, onClose }) => {
+/**
+ * Configuración del editor (para el equipo técnico, una sola vez por dispositivo).
+ * No pide ni guarda claves: la contraseña de vinculación se envía al servidor,
+ * que responde con una cookie HttpOnly. Las claves viven sólo en el servidor.
+ */
+export const SettingsDialog: React.FC<Props> = ({ open, linked, settings, onLinkedChange, onSave, onClose }) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState<EditorSettings>(settings);
-  const [showSecrets, setShowSecrets] = useState(false);
-  const [testResult, setTestResult] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState('');
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (open && !dialog.open) {
       setDraft(settings);
-      setTestResult('');
-      setShowSecrets(false);
+      setPassword('');
+      setResult('');
       dialog.showModal();
     } else if (!open && dialog.open) {
       dialog.close();
     }
   }, [open, settings]);
 
-  const update = (key: FieldKey) => (e: React.ChangeEvent<HTMLInputElement>) =>
-    setDraft((d) => ({ ...d, [key]: e.target.value }));
-
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleLink = async (e: React.FormEvent) => {
     e.preventDefault();
-    onSave(draft);
+    setBusy(true);
+    setResult('Vinculando...');
+    try {
+      await linkDevice(password);
+      setPassword('');
+      setResult('Dispositivo vinculado.');
+      onLinkedChange(true);
+    } catch (err) {
+      setResult((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
   };
+
+  const handleUnlink = async () => {
+    if (!window.confirm('¿Desvincular este dispositivo del editor?')) return;
+    setBusy(true);
+    try {
+      await unlinkDevice();
+      setResult('Dispositivo desvinculado.');
+      onLinkedChange(false);
+    } catch (err) {
+      setResult((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const field = (key: keyof EditorSettings, label: string, hint: string) => (
+    <div className="field">
+      <label htmlFor={`cfg-${key}`}>{label}</label>
+      <input
+        id={`cfg-${key}`}
+        type="text"
+        value={draft[key]}
+        onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.value }))}
+        aria-describedby={`cfg-${key}-hint`}
+        autoComplete="off"
+        autoCapitalize="off"
+        spellCheck={false}
+      />
+      <p id={`cfg-${key}-hint`} className="hint">{hint}</p>
+    </div>
+  );
 
   return (
     <dialog ref={dialogRef} className="settings" aria-labelledby="settings-title" onClose={onClose} onCancel={onClose}>
-      <form onSubmit={handleSubmit}>
-        <h2 id="settings-title">Configuración del editor</h2>
-        <p className="hint">Para el equipo técnico. Se carga una sola vez en este dispositivo.</p>
+      <h2 id="settings-title">Configuración del editor</h2>
+      <p className="hint">Para el equipo técnico. Las claves de Gemini y del blog están sólo en el servidor: acá no se carga ninguna.</p>
 
-        {FIELDS.map(({ key, label, hint, secret, type }) => (
-          <div className="field" key={key}>
-            <label htmlFor={`cfg-${key}`}>{label}</label>
-            <input
-              id={`cfg-${key}`}
-              type={secret && !showSecrets ? 'password' : type || 'text'}
-              value={draft[key]}
-              onChange={update(key)}
-              aria-describedby={`cfg-${key}-hint`}
-              autoComplete="off"
-              autoCapitalize="off"
-              autoCorrect="off"
-              spellCheck={false}
-              required={key !== 'languageCode'}
-            />
-            <p id={`cfg-${key}-hint`} className="hint">{hint}</p>
-          </div>
-        ))}
+      <section aria-labelledby="link-title">
+        <h3 id="link-title">Vinculación del dispositivo</h3>
+        {linked ? (
+          <>
+            <p>Este dispositivo está vinculado al editor.</p>
+            <div className="actions">
+              <button type="button" className="danger" onClick={handleUnlink} disabled={busy}>
+                Desvincular este dispositivo
+              </button>
+            </div>
+          </>
+        ) : (
+          <form onSubmit={handleLink}>
+            <div className="field">
+              <label htmlFor="cfg-password">Contraseña de vinculación</label>
+              <input
+                id="cfg-password"
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                aria-describedby="cfg-password-hint"
+                autoComplete="current-password"
+                required
+              />
+              <p id="cfg-password-hint" className="hint">
+                Se usa una sola vez: el servidor deja este dispositivo vinculado por 180 días. La contraseña no se guarda.
+              </p>
+            </div>
+            <div className="actions">
+              <button type="submit" className="primary" disabled={busy}>Vincular dispositivo</button>
+            </div>
+          </form>
+        )}
+        <p role="status" aria-live="polite" className="test-result">{result}</p>
+      </section>
 
-        <div className="field checkbox">
-          <input id="cfg-show" type="checkbox" checked={showSecrets} onChange={(e) => setShowSecrets(e.target.checked)} />
-          <label htmlFor="cfg-show">Mostrar claves</label>
-        </div>
-
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSave(draft);
+        }}
+        aria-labelledby="prefs-title"
+      >
+        <h3 id="prefs-title">Preferencias de voz</h3>
+        {field('voiceName', 'Voz de Gemini', `Nombre de una voz prediseñada, por ejemplo ${DEFAULT_SETTINGS.voiceName}.`)}
+        {field('languageCode', 'Código de idioma de la voz (opcional)', 'Por ejemplo es-US. Dejalo vacío para que el modelo lo detecte solo.')}
+        {field('apiBaseUrl', 'URL base de la API del blog', 'Normalmente /api/v1/blog (mismo sitio).')}
         <div className="actions">
-          <button type="submit" className="primary">Guardar</button>
-          <button type="button" onClick={async () => { setTestResult('Probando...'); setTestResult(await testBlogToken(draft)); }}>
-            Probar token del blog
-          </button>
-          <button type="button" onClick={onClose}>Cancelar</button>
-        </div>
-        <p role="status" aria-live="polite" className="test-result">{testResult}</p>
-
-        <div className="actions danger-zone">
-          <button
-            type="button"
-            className="danger"
-            onClick={() => {
-              if (window.confirm('¿Borrar las claves y la configuración de este dispositivo?')) onClear();
-            }}
-          >
-            Borrar configuración de este dispositivo
-          </button>
+          <button type="submit" className="primary">Guardar preferencias</button>
+          <button type="button" onClick={onClose}>Cerrar</button>
         </div>
       </form>
     </dialog>

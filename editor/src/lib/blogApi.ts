@@ -7,9 +7,13 @@
  *   éxito -> { ok: true, ...datos }
  *   error -> { ok: false, error: { status, error, message } }
  * El prompt del sistema (bloque 4) le indica a Gemini cómo explicar cada error.
+ *
+ * El navegador no conoce el BLOG_API_TOKEN: el servidor autoriza las escrituras
+ * con la cookie HttpOnly de sesión del dispositivo vinculado.
  */
 
 import type { EditorSettings } from './settings';
+import { EDITOR_HEADERS } from './editorSession';
 
 export type PostStatus = 'borrador' | 'publicado' | 'oculto';
 
@@ -41,14 +45,20 @@ async function request<T>(
 ): Promise<ApiResult<T>> {
   const base = settings.apiBaseUrl.replace(/\/+$/, '');
   const url = id ? `${base}/${encodeURIComponent(id)}` : base;
-  const headers: Record<string, string> = { Accept: 'application/json' };
+  // Sin Authorization: el BLOG_API_TOKEN vive sólo en el servidor. Las escrituras
+  // se autorizan con la cookie HttpOnly del dispositivo vinculado.
+  const headers: Record<string, string> = { ...EDITOR_HEADERS, Accept: 'application/json' };
   if (body) headers['Content-Type'] = 'application/json';
-  // El token sólo viaja en las operaciones de escritura.
-  if (method !== 'GET') headers.Authorization = `Bearer ${settings.blogApiToken}`;
 
   let res: Response;
   try {
-    res = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined, cache: 'no-store' });
+    res = await fetch(url, {
+      method,
+      headers,
+      body: body ? JSON.stringify(body) : undefined,
+      cache: 'no-store',
+      credentials: 'same-origin',
+    });
   } catch {
     return {
       ok: false,

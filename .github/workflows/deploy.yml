@@ -34,36 +34,55 @@ jobs:
       - name: Verificar el bundle
         env:
           BLOG_API_TOKEN: ${{ secrets.BLOG_API_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          EDITOR_SESSION_SECRET: ${{ secrets.EDITOR_SESSION_SECRET }}
         run: |
           test -f dist/index.html
+          test -f dist/editor/index.html
           test -f dist/api/v1/blog/index.php
+          test -f dist/api/v1/editor/index.php
+          test -f dist/api/lib/bootstrap.php
           # data/posts.json vive sólo en el servidor (lo escribe la API del blog).
           if [ -e dist/data/posts.json ]; then
             echo "::error::dist/data/posts.json no debe existir: el deploy no debe tocar los posts del servidor."
             exit 1
           fi
-          # El token de la API nunca debe terminar en el bundle del cliente.
-          if [ -n "$BLOG_API_TOKEN" ] && grep -rqF -- "$BLOG_API_TOKEN" dist/; then
-            echo "::error::BLOG_API_TOKEN aparece en dist/. Abortando despliegue."
-            exit 1
-          fi
+          # Ningún secreto puede terminar en el bundle público (JS, HTML, etc.).
+          for name in BLOG_API_TOKEN GEMINI_API_KEY EDITOR_SESSION_SECRET; do
+            value="$(printenv "$name" || true)"
+            if [ -n "$value" ] && grep -rqF -- "$value" dist/; then
+              echo "::error::$name aparece en dist/. Abortando despliegue."
+              exit 1
+            fi
+          done
 
-      - name: Generar configuración privada de la API del blog
-        # Ferozo (hosting compartido) no permite variables de entorno propias:
-        # se genera un PHP que sólo devuelve un array y está bloqueado por .htaccess.
+      - name: Generar configuración privada de la API (sólo servidor)
+        # Ferozo (hosting compartido de DonWeb) no permite variables de entorno
+        # propias: se genera api/config.local.php, que sólo devuelve un array,
+        # nunca se sirve (.htaccess) y no está en git ni en el bundle del cliente.
         env:
           BLOG_API_TOKEN: ${{ secrets.BLOG_API_TOKEN }}
           BLOG_API_TOKEN_PREVIOUS: ${{ secrets.BLOG_API_TOKEN_PREVIOUS }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          EDITOR_PASSWORD_HASH: ${{ secrets.EDITOR_PASSWORD_HASH }}
+          EDITOR_SESSION_SECRET: ${{ secrets.EDITOR_SESSION_SECRET }}
+          EDITOR_GEMINI_MODEL: ${{ vars.EDITOR_GEMINI_MODEL }}
         run: |
           node --input-type=module -e '
             import { writeFileSync } from "node:fs";
-            const keys = ["BLOG_API_TOKEN", "BLOG_API_TOKEN_PREVIOUS"];
+            const keys = ["BLOG_API_TOKEN", "BLOG_API_TOKEN_PREVIOUS", "GEMINI_API_KEY", "EDITOR_PASSWORD_HASH", "EDITOR_SESSION_SECRET", "EDITOR_GEMINI_MODEL"];
             const q = (v) => "\x27" + String(v ?? "").replace(/\\/g, "\\\\").replace(/\x27/g, "\\\x27") + "\x27";
             const body = keys.map((k) => `    ${q(k)} => ${q(process.env[k])},`).join("\n");
-            writeFileSync("dist/api/v1/blog/config.local.php", `<?php\nreturn [\n${body}\n];\n`, { mode: 0o644 });
+            writeFileSync("dist/api/config.local.php", `<?php\nreturn [\n${body}\n];\n`, { mode: 0o644 });
           '
-          if [ -z "$BLOG_API_TOKEN" ]; then
-            echo "::warning::Falta el secreto BLOG_API_TOKEN: la API del blog responderá 500 en POST/PUT/DELETE."
+          for name in BLOG_API_TOKEN GEMINI_API_KEY EDITOR_PASSWORD_HASH EDITOR_SESSION_SECRET; do
+            if [ -z "$(printenv "$name" || true)" ]; then
+              echo "::warning::Falta el secreto $name: la API del blog o el editor por voz no funcionarán completos."
+            fi
+          done
+          if [ "${#EDITOR_SESSION_SECRET}" -gt 0 ] && [ "${#EDITOR_SESSION_SECRET}" -lt 32 ]; then
+            echo "::error::EDITOR_SESSION_SECRET debe tener al menos 32 caracteres (openssl rand -hex 32)."
+            exit 1
           fi
 
       - name: Subir archivos a Ferozo (vía lftp)

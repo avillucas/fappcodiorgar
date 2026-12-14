@@ -14,51 +14,21 @@
  * un JSON a medio escribir. El despliegue por FTP excluye data/posts.json
  * para no pisarlo ni borrarlo: el archivo vive sólo en el servidor.
  *
- * Secretos (nunca en variables VITE_* ni en el bundle):
- *   BLOG_API_TOKEN, BLOG_API_TOKEN_PREVIOUS (opcional)
- * Se leen de variables de entorno o, si no existen (hosting compartido),
- * del archivo config.local.php que genera el workflow al desplegar.
+ * Autenticación de POST/PUT/DELETE (ver api/lib/bootstrap.php):
+ *   - Authorization: Bearer <BLOG_API_TOKEN> (o BLOG_API_TOKEN_PREVIOUS), o
+ *   - cookie de sesión del editor por voz (dispositivo vinculado).
  */
 
 declare(strict_types=1);
 
 const BLOG_STATUSES = ['borrador', 'publicado', 'oculto'];
 const BLOG_ID_PATTERN = '/^[a-z0-9]+(?:-[a-z0-9]+)*$/';
-const BLOG_MAX_BODY_BYTES = 512 * 1024;
 
-header('Content-Type: application/json; charset=utf-8');
-header('Cache-Control: no-store');
-header('X-Content-Type-Options: nosniff');
+require dirname(__DIR__, 2) . '/lib/bootstrap.php';
 
 // ---------------------------------------------------------------------------
-// Utilidades
+// Persistencia
 // ---------------------------------------------------------------------------
-
-function respond(int $status, $body): void
-{
-    http_response_code($status);
-    echo json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-    exit;
-}
-
-function fail(int $status, string $error, string $message): void
-{
-    respond($status, ['error' => $error, 'message' => $message]);
-}
-
-function config(string $key): string
-{
-    static $file = null;
-    $value = getenv($key);
-    if (is_string($value) && $value !== '') {
-        return $value;
-    }
-    if ($file === null) {
-        $path = __DIR__ . '/config.local.php';
-        $file = is_file($path) ? (array) require $path : [];
-    }
-    return isset($file[$key]) ? (string) $file[$key] : '';
-}
 
 function posts_path(): string
 {
@@ -132,65 +102,6 @@ function find_post(array $posts, string $id): ?array
         }
     }
     return null;
-}
-
-function authorization_header(): string
-{
-    if (!empty($_SERVER['HTTP_AUTHORIZATION'])) {
-        return (string) $_SERVER['HTTP_AUTHORIZATION'];
-    }
-    if (!empty($_SERVER['REDIRECT_HTTP_AUTHORIZATION'])) {
-        return (string) $_SERVER['REDIRECT_HTTP_AUTHORIZATION'];
-    }
-    if (function_exists('getallheaders')) {
-        foreach (getallheaders() as $name => $value) {
-            if (strcasecmp($name, 'Authorization') === 0) {
-                return (string) $value;
-            }
-        }
-    }
-    return '';
-}
-
-/** Valida el Bearer token en tiempo constante. Corta con 401 si no coincide. */
-function require_auth(): void
-{
-    $current = config('BLOG_API_TOKEN');
-    if ($current === '') {
-        fail(500, 'Internal Server Error', 'BLOG_API_TOKEN no está configurado en el servidor.');
-    }
-
-    if (!preg_match('/^Bearer\s+(\S+)\s*$/i', authorization_header(), $m)) {
-        fail(401, 'Unauthorized', 'Falta el encabezado Authorization: Bearer <TOKEN>.');
-    }
-    $provided = $m[1];
-
-    // Se evalúan ambos tokens siempre para no filtrar por tiempo cuál coincidió.
-    $valid = hash_equals($current, $provided);
-    $previous = config('BLOG_API_TOKEN_PREVIOUS');
-    if ($previous !== '') {
-        $valid = hash_equals($previous, $provided) || $valid;
-    }
-
-    if (!$valid) {
-        fail(401, 'Unauthorized', 'Token inválido.');
-    }
-}
-
-function read_json_body(): array
-{
-    $raw = file_get_contents('php://input', false, null, 0, BLOG_MAX_BODY_BYTES + 1);
-    if ($raw === false || $raw === '') {
-        fail(400, 'Bad Request', 'El cuerpo de la petición debe ser un objeto JSON.');
-    }
-    if (strlen($raw) > BLOG_MAX_BODY_BYTES) {
-        fail(400, 'Bad Request', 'El cuerpo de la petición supera el tamaño máximo (512 KB).');
-    }
-    $data = json_decode($raw, true);
-    if (!is_array($data) || ($data !== [] && array_keys($data) === range(0, count($data) - 1))) {
-        fail(400, 'Bad Request', 'El cuerpo de la petición debe ser un objeto JSON válido.');
-    }
-    return $data;
 }
 
 function is_valid_date(string $date): bool
