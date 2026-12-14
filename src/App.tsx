@@ -10,12 +10,14 @@ import { NormativaCUDSection } from './components/NormativaCUDSection';
 import { PrensaSection } from './components/PrensaSection';
 import { ContactoSection } from './components/ContactoSection';
 import { Footer } from './components/Footer';
+import { SECTION_PATHS, documentTitle, sectionFromPath } from './utils/routes';
 
 // Carga diferida: el blog trae marked + DOMPurify, que no hacen falta en el resto del sitio.
 const BlogSection = lazy(() => import('./components/BlogSection').then(m => ({ default: m.BlogSection })));
 
 export default function App() {
-  const [activeSection, setActiveSection] = useState<SectionId>('inicio');
+  // La sección inicial sale de la URL: /blog abre directamente el blog.
+  const [activeSection, setActiveSection] = useState<SectionId>(() => sectionFromPath(window.location.pathname));
   const [isSpeaking, setIsSpeaking] = useState(false);
 
   // Full Accessibility settings state
@@ -78,8 +80,26 @@ export default function App() {
   const handleNavigate = (section: SectionId) => {
     handleStopSpeaking();
     setActiveSection(section);
+    const path = SECTION_PATHS[section];
+    if (window.location.pathname !== path) {
+      window.history.pushState({ section }, '', path);
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+
+  // Botones atrás/adelante del navegador.
+  useEffect(() => {
+    const onPopState = () => {
+      handleStopSpeaking();
+      setActiveSection(sectionFromPath(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [handleStopSpeaking]);
+
+  useEffect(() => {
+    document.title = documentTitle(activeSection);
+  }, [activeSection]);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans transition-colors duration-200">

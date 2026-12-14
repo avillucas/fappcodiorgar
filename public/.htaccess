@@ -20,7 +20,10 @@
   # Datos inexistentes (p. ej. posts.json antes del primer post): 404, no el SPA
   RewriteRule ^data/ - [R=404,L]
 
-  # Redireccionar todas las demas rutas a index.html para React SPA
+  # Redireccionar todas las demas rutas a index.html para React SPA.
+  # Incluye los enlaces directos a cada seccion (src/utils/routes.ts):
+  # /blog, /prensa, /institucional, /servicios, /insercion-laboral,
+  # /normativa-cud y /contacto. La app elige la seccion segun la URL.
   RewriteRule ^ index.html [L]
 </IfModule>
 

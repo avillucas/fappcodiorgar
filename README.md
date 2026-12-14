@@ -88,6 +88,13 @@ El proyecto reúne tres piezas:
 Sitio de una sola página con estas secciones: **Inicio, Institucional, Servicios y
 Programas, Inserción Laboral, Normativa y CUD, Prensa, Blog y Contacto**.
 
+Cada sección tiene un **enlace directo**: `/blog`, `/prensa`, `/institucional`,
+`/servicios`, `/insercion-laboral`, `/normativa-cud` y `/contacto`. Las rutas están
+definidas en [src/utils/routes.ts](src/utils/routes.ts). El `.htaccess` sirve
+`index.html` para esas rutas y la app abre la sección según la URL. Además, la
+dirección se actualiza al navegar, funcionan los botones atrás/adelante y el
+título de la pestaña cambia con cada sección.
+
 La accesibilidad es un requisito central. La barra superior permite:
 
 - cambiar el tamaño de texto y el contraste (alto contraste claro u oscuro, monocromo);
