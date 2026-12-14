@@ -9,7 +9,8 @@ import {
   BookOpen, 
   Building2, 
   Newspaper,
-  Compass
+  Compass,
+  PenLine
 } from 'lucide-react';
 import { SectionId } from '../types';
 import { INSTITUTIONAL_INFO } from '../data/fappcodiData';
@@ -34,6 +35,7 @@ export const Header: React.FC<Props> = ({
     { id: 'laboral', label: 'Inserción Laboral', icon: FileText },
     { id: 'normativas', label: 'Normativa & CUD', icon: BookOpen },
     { id: 'prensa', label: 'Prensa', icon: Newspaper },
+    { id: 'blog', label: 'Blog', icon: PenLine },
     { id: 'contacto', label: 'Contacto', icon: MessageCircle }
   ];
 

@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Secretos de la API del blog (los genera el workflow al desplegar)
+public/api/v1/blog/config.local.php

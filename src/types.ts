@@ -5,6 +5,7 @@ export type SectionId =
   | 'laboral' 
   | 'normativas' 
   | 'prensa' 
+  | 'blog'
   | 'contacto';
 
 export interface AccessibilitySettings {
@@ -54,4 +55,20 @@ export interface PressItem {
   url?: string;
   imageUrl?: string;
   author?: string;
+}
+
+export type PostStatus = 'borrador' | 'publicado' | 'oculto';
+
+/** Entidad Post del blog (contrato /api/v1/blog y public/data/posts.json). */
+export interface Post {
+  id: string;
+  title: string;
+  /** ISO 8601 YYYY-MM-DD */
+  date: string;
+  /** Copete / sinopsis */
+  header: string;
+  featured_image?: string;
+  /** Posts previos sin status se consideran publicados. */
+  status?: PostStatus;
+  markdown_content: string;
 }

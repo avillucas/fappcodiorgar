@@ -1,0 +1,347 @@
+<?php
+/**
+ * Puente de la API del blog de FAPPCODI: /api/v1/blog
+ *
+ *   GET    /api/v1/blog        listBlogPosts    -> 200 [Post]
+ *   GET    /api/v1/blog/{id}   getBlogPostById  -> 200 Post | 404
+ *   POST   /api/v1/blog        createBlogPost   -> 201 Post | 400 | 401
+ *   PUT    /api/v1/blog/{id}   updateBlogPost   -> 200 Post | 400 | 401 | 404
+ *   DELETE /api/v1/blog/{id}   deleteBlogPost   -> 200 {success,message} | 401 | 404
+ *
+ * Las lecturas salen de /data/posts.json (el JSON público que compila Vite).
+ * Las mutaciones NO escriben en disco: disparan un `repository_dispatch`
+ * (type: blog-crud) en GitHub. El workflow .github/workflows/blog-dispatch.yml
+ * actualiza public/data/posts.json, hace commit, compila y redespliega.
+ * Por eso un cambio tarda lo que tarda ese workflow (1-3 min) en verse en GET.
+ *
+ * Secretos (nunca en variables VITE_* ni en el bundle):
+ *   BLOG_API_TOKEN, BLOG_API_TOKEN_PREVIOUS (opcional), GITHUB_PAT, GITHUB_REPOSITORY
+ * Se leen de variables de entorno o, si no existen (hosting compartido),
+ * del archivo config.local.php que genera el workflow al desplegar.
+ */
+
+declare(strict_types=1);
+
+const BLOG_STATUSES = ['borrador', 'publicado', 'oculto'];
+const BLOG_ID_PATTERN = '/^[a-z0-9]+(?:-[a-z0-9]+)*$/';
+const BLOG_MAX_BODY_BYTES = 512 * 1024;
+
+header('Content-Type: application/json; charset=utf-8');
+header('Cache-Control: no-store');
+header('X-Content-Type-Options: nosniff');
+
+// ---------------------------------------------------------------------------
+// Utilidades
+// ---------------------------------------------------------------------------
+
+function respond(int $status, $body): void
+{
+    http_response_code($status);
+    echo json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
+function fail(int $status, string $error, string $message): void
+{
+    respond($status, ['error' => $error, 'message' => $message]);
+}
+
+function config(string $key): string
+{
+    static $file = null;
+    $value = getenv($key);
+    if (is_string($value) && $value !== '') {
+        return $value;
+    }
+    if ($file === null) {
+        $path = __DIR__ . '/config.local.php';
+        $file = is_file($path) ? (array) require $path : [];
+    }
+    return isset($file[$key]) ? (string) $file[$key] : '';
+}
+
+function posts_path(): string
+{
+    $custom = config('BLOG_POSTS_PATH');
+    return $custom !== '' ? $custom : dirname(__DIR__, 3) . '/data/posts.json';
+}
+
+/** @return array<int, array<string, mixed>> */
+function load_posts(): array
+{
+    $path = posts_path();
+    if (!is_file($path)) {
+        return [];
+    }
+    $data = json_decode((string) file_get_contents($path), true);
+    if (!is_array($data)) {
+        fail(500, 'Internal Server Error', 'posts.json no es un JSON válido.');
+    }
+    return array_values(array_filter($data, 'is_array'));
+}
+
+function find_post(array $posts, string $id): ?array
+{
+    foreach ($posts as $post) {
+        if (($post['id'] ?? null) === $id) {
+            return $post;
+        }
+    }
+    return null;
+}
+
+function authorization_header(): string
+{
+    if (!empty($_SERVER['HTTP_AUTHORIZATION'])) {
+        return (string) $_SERVER['HTTP_AUTHORIZATION'];
+    }
+    if (!empty($_SERVER['REDIRECT_HTTP_AUTHORIZATION'])) {
+        return (string) $_SERVER['REDIRECT_HTTP_AUTHORIZATION'];
+    }
+    if (function_exists('getallheaders')) {
+        foreach (getallheaders() as $name => $value) {
+            if (strcasecmp($name, 'Authorization') === 0) {
+                return (string) $value;
+            }
+        }
+    }
+    return '';
+}
+
+/** Valida el Bearer token en tiempo constante. Corta con 401 si no coincide. */
+function require_auth(): void
+{
+    $current = config('BLOG_API_TOKEN');
+    if ($current === '') {
+        fail(500, 'Internal Server Error', 'BLOG_API_TOKEN no está configurado en el servidor.');
+    }
+
+    if (!preg_match('/^Bearer\s+(\S+)\s*$/i', authorization_header(), $m)) {
+        fail(401, 'Unauthorized', 'Falta el encabezado Authorization: Bearer <TOKEN>.');
+    }
+    $provided = $m[1];
+
+    // Se evalúan ambos tokens siempre para no filtrar por tiempo cuál coincidió.
+    $valid = hash_equals($current, $provided);
+    $previous = config('BLOG_API_TOKEN_PREVIOUS');
+    if ($previous !== '') {
+        $valid = hash_equals($previous, $provided) || $valid;
+    }
+
+    if (!$valid) {
+        fail(401, 'Unauthorized', 'Token inválido.');
+    }
+}
+
+function read_json_body(): array
+{
+    $raw = file_get_contents('php://input', false, null, 0, BLOG_MAX_BODY_BYTES + 1);
+    if ($raw === false || $raw === '') {
+        fail(400, 'Bad Request', 'El cuerpo de la petición debe ser un objeto JSON.');
+    }
+    if (strlen($raw) > BLOG_MAX_BODY_BYTES) {
+        fail(400, 'Bad Request', 'El cuerpo de la petición supera el tamaño máximo (512 KB).');
+    }
+    $data = json_decode($raw, true);
+    if (!is_array($data) || ($data !== [] && array_keys($data) === range(0, count($data) - 1))) {
+        fail(400, 'Bad Request', 'El cuerpo de la petición debe ser un objeto JSON válido.');
+    }
+    return $data;
+}
+
+function is_valid_date(string $date): bool
+{
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+        return false;
+    }
+    [$y, $m, $d] = array_map('intval', explode('-', $date));
+    return checkdate($m, $d, $y);
+}
+
+/**
+ * Normaliza y valida un Post completo. Devuelve el post con los campos del
+ * contrato (y sólo esos) o corta con 400 indicando todos los errores.
+ */
+function validate_post(array $input): array
+{
+    $errors = [];
+
+    foreach (['title', 'header', 'markdown_content'] as $field) {
+        if (!isset($input[$field]) || !is_string($input[$field]) || trim($input[$field]) === '') {
+            $errors[] = "'$field' es requerido y debe ser un texto no vacío";
+        }
+    }
+
+    $date = $input['date'] ?? date('Y-m-d');
+    if (!is_string($date) || !is_valid_date($date)) {
+        $errors[] = "'date' debe tener formato YYYY-MM-DD";
+    }
+
+    $image = $input['featured_image'] ?? '';
+    if (!is_string($image)) {
+        $errors[] = "'featured_image' debe ser un texto";
+    } elseif ($image !== '' && !preg_match('#^(https?://|/)#i', $image)) {
+        $errors[] = "'featured_image' debe ser una URL http(s) o una ruta absoluta";
+    }
+
+    $status = $input['status'] ?? 'publicado';
+    if (!is_string($status) || !in_array($status, BLOG_STATUSES, true)) {
+        $errors[] = "'status' debe ser uno de: " . implode(', ', BLOG_STATUSES);
+    }
+
+    if ($errors) {
+        fail(400, 'Bad Request', 'Datos inválidos: ' . implode('; ', $errors) . '.');
+    }
+
+    return [
+        'id' => (string) ($input['id'] ?? ''),
+        'title' => trim($input['title']),
+        'date' => $date,
+        'header' => trim($input['header']),
+        'featured_image' => $image,
+        'status' => $status,
+        'markdown_content' => $input['markdown_content'],
+    ];
+}
+
+function slugify(string $text): string
+{
+    $ascii = function_exists('iconv') ? (string) @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $text) : $text;
+    $slug = strtolower(preg_replace('/[^A-Za-z0-9]+/', '-', $ascii) ?? '');
+    $slug = trim(substr(trim($slug, '-'), 0, 80), '-');
+    return $slug !== '' ? $slug : 'post';
+}
+
+function unique_id(string $title, array $posts): string
+{
+    $base = slugify($title);
+    $id = $base;
+    while (find_post($posts, $id) !== null) {
+        $id = $base . '-' . bin2hex(random_bytes(3));
+    }
+    return $id;
+}
+
+/** Dispara repository_dispatch (type: blog-crud) en GitHub. */
+function dispatch(string $action, ?array $post, string $id): void
+{
+    $pat = config('GITHUB_PAT');
+    $repo = config('GITHUB_REPOSITORY');
+    if ($pat === '' || !preg_match('#^[\w.-]+/[\w.-]+$#', $repo)) {
+        fail(500, 'Internal Server Error', 'GITHUB_PAT o GITHUB_REPOSITORY no están configurados en el servidor.');
+    }
+
+    $payload = json_encode([
+        'event_type' => 'blog-crud',
+        'client_payload' => ['action' => $action, 'post' => $post, 'id' => $id],
+    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+    $apiBase = rtrim(config('GITHUB_API_URL') ?: 'https://api.github.com', '/');
+    $url = "$apiBase/repos/$repo/dispatches";
+    $headers = [
+        'Accept: application/vnd.github+json',
+        'Authorization: Bearer ' . $pat,
+        'X-GitHub-Api-Version: 2022-11-28',
+        'User-Agent: fappcodi-blog-api',
+        'Content-Type: application/json',
+    ];
+
+    if (function_exists('curl_init')) {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => $payload,
+            CURLOPT_HTTPHEADER => $headers,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => 15,
+        ]);
+        curl_exec($ch);
+        $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+    } else {
+        $context = stream_context_create(['http' => [
+            'method' => 'POST',
+            'header' => implode("\r\n", $headers),
+            'content' => $payload,
+            'timeout' => 15,
+            'ignore_errors' => true,
+        ]]);
+        @file_get_contents($url, false, $context);
+        $status = isset($http_response_header[0]) && preg_match('/\s(\d{3})\s?/', $http_response_header[0], $m)
+            ? (int) $m[1] : 0;
+    }
+
+    if ($status !== 204) {
+        error_log("blog-api: repository_dispatch devolvió HTTP $status");
+        fail(502, 'Bad Gateway', 'No se pudo encolar el cambio en GitHub. Intentá nuevamente.');
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Enrutamiento
+// ---------------------------------------------------------------------------
+
+$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+$id = isset($_GET['id']) ? trim((string) $_GET['id'], '/') : '';
+
+if ($id !== '' && !preg_match(BLOG_ID_PATTERN, $id)) {
+    fail(404, 'Not Found', 'No existe un post con ese id.');
+}
+
+switch ($method) {
+    case 'GET':
+        $posts = load_posts();
+        if ($id === '') {
+            respond(200, $posts);
+        }
+        $post = find_post($posts, $id);
+        $post !== null ? respond(200, $post) : fail(404, 'Not Found', "No existe un post con id '$id'.");
+        break;
+
+    case 'POST':
+        require_auth();
+        if ($id !== '') {
+            fail(400, 'Bad Request', 'Para crear un post usá POST /api/v1/blog sin id.');
+        }
+        $posts = load_posts();
+        $post = validate_post(read_json_body());
+        $post['id'] = unique_id($post['title'], $posts);
+        dispatch('create', $post, $post['id']);
+        header('Location: /api/v1/blog/' . $post['id']);
+        respond(201, $post);
+        break;
+
+    case 'PUT':
+        require_auth();
+        if ($id === '') {
+            fail(400, 'Bad Request', 'Indicá el id: PUT /api/v1/blog/{id}.');
+        }
+        $existing = find_post(load_posts(), $id);
+        if ($existing === null) {
+            fail(404, 'Not Found', "No existe un post con id '$id'.");
+        }
+        $changes = read_json_body();
+        unset($changes['id']); // el id no se modifica
+        // Posts previos sin `status` se consideran publicados.
+        $post = validate_post(array_merge(['status' => 'publicado'], $existing, $changes));
+        $post['id'] = $id;
+        dispatch('update', $post, $id);
+        respond(200, $post);
+        break;
+
+    case 'DELETE':
+        require_auth();
+        if ($id === '') {
+            fail(400, 'Bad Request', 'Indicá el id: DELETE /api/v1/blog/{id}.');
+        }
+        if (find_post(load_posts(), $id) === null) {
+            fail(404, 'Not Found', "No existe un post con id '$id'.");
+        }
+        dispatch('delete', null, $id);
+        respond(200, ['success' => true, 'message' => 'Post eliminado exitosamente.']);
+        break;
+
+    default:
+        header('Allow: GET, POST, PUT, DELETE');
+        fail(405, 'Method Not Allowed', "Método $method no soportado.");
+}

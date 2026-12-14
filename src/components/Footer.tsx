@@ -174,6 +174,7 @@ export const Footer: React.FC<Props> = ({ onNavigate }) => {
             <button onClick={() => handleNav('laboral', 'Bolsa de Empleo & Cupo 4%')} className="text-left text-slate-400 hover:text-white transition cursor-pointer">Bolsa de Empleo & Cupo 4%</button>
             <button onClick={() => handleNav('normativas', 'Guía del CUD & Juntas Provinciales')} className="text-left text-slate-400 hover:text-white transition cursor-pointer">Guía del CUD & Juntas Provinciales</button>
             <button onClick={() => handleNav('prensa', 'Sala de Prensa')} className="text-left text-slate-400 hover:text-white transition cursor-pointer">Sala de Prensa</button>
+            <button onClick={() => handleNav('blog', 'Blog')} className="text-left text-slate-400 hover:text-white transition cursor-pointer">Blog</button>
             <button onClick={() => handleNav('contacto', 'Contacto & Consultas')} className="text-left text-slate-400 hover:text-white transition cursor-pointer">Contacto & Consultas</button>
           </div>
         </div>

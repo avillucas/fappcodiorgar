@@ -1,0 +1,19 @@
+# Bloquea el acceso directo a la configuración con secretos y a archivos ocultos.
+<FilesMatch "^(config\.local\.php|\..*)$">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</FilesMatch>
+
+# Pasa el encabezado Authorization a PHP (FastCGI/PHP-FPM lo descarta por defecto).
+<IfModule mod_setenvif.c>
+  SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1
+</IfModule>
+
+# /api/v1/blog es un directorio físico: sin esto Apache redirige (301) a
+# /api/v1/blog/ y el POST se pierde. El ruteo lo hace el .htaccess raíz.
+DirectorySlash Off

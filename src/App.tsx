@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, Suspense, lazy } from 'react';
 import { SectionId, AccessibilitySettings } from './types';
 import { AccessibilityToolbar } from './components/AccessibilityToolbar';
 import { Header } from './components/Header';
@@ -10,6 +10,9 @@ import { NormativaCUDSection } from './components/NormativaCUDSection';
 import { PrensaSection } from './components/PrensaSection';
 import { ContactoSection } from './components/ContactoSection';
 import { Footer } from './components/Footer';
+
+// Carga diferida: el blog trae marked + DOMPurify, que no hacen falta en el resto del sitio.
+const BlogSection = lazy(() => import('./components/BlogSection').then(m => ({ default: m.BlogSection })));
 
 export default function App() {
   const [activeSection, setActiveSection] = useState<SectionId>('inicio');
@@ -127,6 +130,12 @@ export default function App() {
 
         {activeSection === 'prensa' && (
           <PrensaSection />
+        )}
+
+        {activeSection === 'blog' && (
+          <Suspense fallback={<p className="py-16 text-center text-slate-500" role="status">Cargando blog...</p>}>
+            <BlogSection />
+          </Suspense>
         )}
 
         {activeSection === 'contacto' && (
