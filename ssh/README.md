@@ -78,12 +78,12 @@ gh secret set EDITOR_PASSWORD_HASH      # hash bcrypt de la contraseña de vincu
 gh variable set EDITOR_GEMINI_MODEL --body gemini-4-live   # opcional, no secreto
 ```
 
-Generar el hash de la contraseña de vinculación (la contraseña en sí no se
-guarda en ningún lado):
+Definir la contraseña de vinculación del editor (la pide dos veces, sin
+mostrarla, y guarda sólo su hash bcrypt):
 
 ```sh
-read -rs PASS && docker run --rm -e PASS="$PASS" php:8.4-cli \
-  php -r 'echo password_hash(getenv("PASS"), PASSWORD_DEFAULT);' | gh secret set EDITOR_PASSWORD_HASH
+./ssh/editor-password.sh            # local: actualiza .env y reinicia php-fpm
+./ssh/editor-password.sh --github   # producción: carga el GitHub Secret EDITOR_PASSWORD_HASH
 ```
 
 El workflow genera `api/config.local.php` con esos valores al desplegar
