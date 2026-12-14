@@ -9,3 +9,7 @@ coverage/
 
 # Secretos de la API del blog (los genera el workflow al desplegar)
 public/api/v1/blog/config.local.php
+
+# Posts del blog: viven sólo en el servidor (los escribe /api/v1/blog)
+public/data/posts.json
+public/data/posts.json.*

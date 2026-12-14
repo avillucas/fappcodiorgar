@@ -2,7 +2,7 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { Post } from '../types';
 
-/** JSON público que genera el workflow blog-dispatch (sin autenticación). */
+/** JSON público que escribe la API /api/v1/blog en el servidor (sin autenticación). */
 export const POSTS_URL = '/data/posts.json';
 
 /** Posts sin `status` (anteriores al campo) se consideran publicados. */
@@ -17,7 +17,11 @@ const isPost = (value: unknown): value is Post => {
 /** Descarga posts.json y devuelve sólo los publicados, del más reciente al más antiguo. */
 export async function fetchPublishedPosts(signal?: AbortSignal): Promise<Post[]> {
   const res = await fetch(`${POSTS_URL}?_t=${Date.now()}`, { cache: 'no-store', signal });
+  // Sin posts.json todavía (servidor recién desplegado o dev local): blog vacío.
+  if (res.status === 404) return [];
   if (!res.ok) throw new Error(`No se pudo cargar el blog (HTTP ${res.status})`);
+  // Un fallback del SPA (index.html con 200) también significa que no hay posts.
+  if (!(res.headers.get('content-type') ?? '').includes('json')) return [];
   const data: unknown = await res.json();
   if (!Array.isArray(data)) return [];
   return data

@@ -8,14 +8,14 @@
  *   PUT    /api/v1/blog/{id}   updateBlogPost   -> 200 Post | 400 | 401 | 404
  *   DELETE /api/v1/blog/{id}   deleteBlogPost   -> 200 {success,message} | 401 | 404
  *
- * Las lecturas salen de /data/posts.json (el JSON público que compila Vite).
- * Las mutaciones NO escriben en disco: disparan un `repository_dispatch`
- * (type: blog-crud) en GitHub. El workflow .github/workflows/blog-dispatch.yml
- * actualiza public/data/posts.json, hace commit, compila y redespliega.
- * Por eso un cambio tarda lo que tarda ese workflow (1-3 min) en verse en GET.
+ * Persistencia: /data/posts.json en el propio servidor (DonWeb/Ferozo).
+ * Las mutaciones escriben ese archivo con bloqueo exclusivo (flock) y
+ * reemplazo atómico (archivo temporal + rename), así los lectores nunca ven
+ * un JSON a medio escribir. El despliegue por FTP excluye data/posts.json
+ * para no pisarlo ni borrarlo: el archivo vive sólo en el servidor.
  *
  * Secretos (nunca en variables VITE_* ni en el bundle):
- *   BLOG_API_TOKEN, BLOG_API_TOKEN_PREVIOUS (opcional), GITHUB_PAT, GITHUB_REPOSITORY
+ *   BLOG_API_TOKEN, BLOG_API_TOKEN_PREVIOUS (opcional)
  * Se leen de variables de entorno o, si no existen (hosting compartido),
  * del archivo config.local.php que genera el workflow al desplegar.
  */
@@ -67,17 +67,61 @@ function posts_path(): string
 }
 
 /** @return array<int, array<string, mixed>> */
-function load_posts(): array
+function decode_posts(string $json): array
 {
-    $path = posts_path();
-    if (!is_file($path)) {
+    if (trim($json) === '') {
         return [];
     }
-    $data = json_decode((string) file_get_contents($path), true);
+    $data = json_decode($json, true);
     if (!is_array($data)) {
         fail(500, 'Internal Server Error', 'posts.json no es un JSON válido.');
     }
     return array_values(array_filter($data, 'is_array'));
+}
+
+/** @return array<int, array<string, mixed>> */
+function load_posts(): array
+{
+    $path = posts_path();
+    return is_file($path) ? decode_posts((string) file_get_contents($path)) : [];
+}
+
+/**
+ * Lee, modifica y guarda posts.json de forma exclusiva y atómica.
+ * $change recibe la lista actual y devuelve [listaNueva, resultado]; puede
+ * cortar con fail() (p. ej. 404) y en ese caso no se escribe nada.
+ */
+function mutate_posts(callable $change)
+{
+    $path = posts_path();
+    $dir = dirname($path);
+    if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
+        fail(500, 'Internal Server Error', 'No existe el directorio de datos del blog.');
+    }
+
+    $lock = @fopen($path . '.lock', 'c');
+    if ($lock === false || !flock($lock, LOCK_EX)) {
+        fail(500, 'Internal Server Error', 'No se pudo bloquear posts.json (revisá permisos de escritura en data/).');
+    }
+
+    try {
+        $posts = is_file($path) ? decode_posts((string) file_get_contents($path)) : [];
+        [$next, $result] = $change($posts);
+
+        // Más recientes primero; a igual fecha, orden estable por id.
+        usort($next, fn ($a, $b) => strcmp((string) $b['date'], (string) $a['date']) ?: strcmp((string) $a['id'], (string) $b['id']));
+
+        $json = json_encode(array_values($next), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
+        $tmp = $path . '.tmp-' . bin2hex(random_bytes(4));
+        if (@file_put_contents($tmp, $json) !== strlen($json) || !@chmod($tmp, 0644) || !@rename($tmp, $path)) {
+            @unlink($tmp);
+            fail(500, 'Internal Server Error', 'No se pudo guardar posts.json (revisá permisos de escritura en data/).');
+        }
+        return $result;
+    } finally {
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
 }
 
 function find_post(array $posts, string $id): ?array
@@ -222,61 +266,6 @@ function unique_id(string $title, array $posts): string
     return $id;
 }
 
-/** Dispara repository_dispatch (type: blog-crud) en GitHub. */
-function dispatch(string $action, ?array $post, string $id): void
-{
-    $pat = config('GITHUB_PAT');
-    $repo = config('GITHUB_REPOSITORY');
-    if ($pat === '' || !preg_match('#^[\w.-]+/[\w.-]+$#', $repo)) {
-        fail(500, 'Internal Server Error', 'GITHUB_PAT o GITHUB_REPOSITORY no están configurados en el servidor.');
-    }
-
-    $payload = json_encode([
-        'event_type' => 'blog-crud',
-        'client_payload' => ['action' => $action, 'post' => $post, 'id' => $id],
-    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-
-    $apiBase = rtrim(config('GITHUB_API_URL') ?: 'https://api.github.com', '/');
-    $url = "$apiBase/repos/$repo/dispatches";
-    $headers = [
-        'Accept: application/vnd.github+json',
-        'Authorization: Bearer ' . $pat,
-        'X-GitHub-Api-Version: 2022-11-28',
-        'User-Agent: fappcodi-blog-api',
-        'Content-Type: application/json',
-    ];
-
-    if (function_exists('curl_init')) {
-        $ch = curl_init($url);
-        curl_setopt_array($ch, [
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => $payload,
-            CURLOPT_HTTPHEADER => $headers,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => 15,
-        ]);
-        curl_exec($ch);
-        $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-        curl_close($ch);
-    } else {
-        $context = stream_context_create(['http' => [
-            'method' => 'POST',
-            'header' => implode("\r\n", $headers),
-            'content' => $payload,
-            'timeout' => 15,
-            'ignore_errors' => true,
-        ]]);
-        @file_get_contents($url, false, $context);
-        $status = isset($http_response_header[0]) && preg_match('/\s(\d{3})\s?/', $http_response_header[0], $m)
-            ? (int) $m[1] : 0;
-    }
-
-    if ($status !== 204) {
-        error_log("blog-api: repository_dispatch devolvió HTTP $status");
-        fail(502, 'Bad Gateway', 'No se pudo encolar el cambio en GitHub. Intentá nuevamente.');
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Enrutamiento
 // ---------------------------------------------------------------------------
@@ -303,10 +292,11 @@ switch ($method) {
         if ($id !== '') {
             fail(400, 'Bad Request', 'Para crear un post usá POST /api/v1/blog sin id.');
         }
-        $posts = load_posts();
-        $post = validate_post(read_json_body());
-        $post['id'] = unique_id($post['title'], $posts);
-        dispatch('create', $post, $post['id']);
+        $input = validate_post(read_json_body());
+        $post = mutate_posts(function (array $posts) use ($input) {
+            $input['id'] = unique_id($input['title'], $posts);
+            return [array_merge($posts, [$input]), $input];
+        });
         header('Location: /api/v1/blog/' . $post['id']);
         respond(201, $post);
         break;
@@ -316,16 +306,20 @@ switch ($method) {
         if ($id === '') {
             fail(400, 'Bad Request', 'Indicá el id: PUT /api/v1/blog/{id}.');
         }
-        $existing = find_post(load_posts(), $id);
-        if ($existing === null) {
-            fail(404, 'Not Found', "No existe un post con id '$id'.");
-        }
         $changes = read_json_body();
         unset($changes['id']); // el id no se modifica
-        // Posts previos sin `status` se consideran publicados.
-        $post = validate_post(array_merge(['status' => 'publicado'], $existing, $changes));
-        $post['id'] = $id;
-        dispatch('update', $post, $id);
+        $post = mutate_posts(function (array $posts) use ($id, $changes) {
+            foreach ($posts as $i => $existing) {
+                if (($existing['id'] ?? null) === $id) {
+                    // Posts previos sin `status` se consideran publicados.
+                    $updated = validate_post(array_merge(['status' => 'publicado'], $existing, $changes));
+                    $updated['id'] = $id;
+                    $posts[$i] = $updated;
+                    return [$posts, $updated];
+                }
+            }
+            fail(404, 'Not Found', "No existe un post con id '$id'.");
+        });
         respond(200, $post);
         break;
 
@@ -334,10 +328,13 @@ switch ($method) {
         if ($id === '') {
             fail(400, 'Bad Request', 'Indicá el id: DELETE /api/v1/blog/{id}.');
         }
-        if (find_post(load_posts(), $id) === null) {
-            fail(404, 'Not Found', "No existe un post con id '$id'.");
-        }
-        dispatch('delete', null, $id);
+        mutate_posts(function (array $posts) use ($id) {
+            $remaining = array_values(array_filter($posts, fn ($p) => ($p['id'] ?? null) !== $id));
+            if (count($remaining) === count($posts)) {
+                fail(404, 'Not Found', "No existe un post con id '$id'.");
+            }
+            return [$remaining, null];
+        });
         respond(200, ['success' => true, 'message' => 'Post eliminado exitosamente.']);
         break;
 

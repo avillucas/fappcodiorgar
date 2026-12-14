@@ -14,6 +14,9 @@
   RewriteCond %{REQUEST_FILENAME} -d
   RewriteRule ^ - [L]
 
+  # Datos inexistentes (p. ej. posts.json antes del primer post): 404, no el SPA
+  RewriteRule ^data/ - [R=404,L]
+
   # Redireccionar todas las demas rutas a index.html para React SPA
   RewriteRule ^ index.html [L]
 </IfModule>

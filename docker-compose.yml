@@ -25,6 +25,11 @@ services:
     image: fappcodiorgar-web:latest
     ports:
       - "8080:80"
+    volumes:
+      # Sirve los posts que escribe php-fpm sin reconstruir la imagen.
+      - ./public/data:/usr/share/nginx/html/data:ro
+    depends_on:
+      - php-fpm
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "--spider", "--quiet", "http://127.0.0.1/"]
@@ -36,10 +41,18 @@ services:
   php-fpm:
     image: php:8.4-fpm-bookworm
     working_dir: /var/www/html
+    # Corre con el usuario del host para poder escribir public/data/posts.json.
+    user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
+    # Secretos de la API del blog: se leen de .env (nunca como VITE_*).
+    environment:
+      BLOG_API_TOKEN: ${BLOG_API_TOKEN:-dev-local-token}
+      BLOG_API_TOKEN_PREVIOUS: ${BLOG_API_TOKEN_PREVIOUS:-}
     expose:
       - "9000"
     volumes:
       - ./public:/var/www/html:ro
+      # Única carpeta escribible: los posts del blog.
+      - ./public/data:/var/www/html/data
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "php-fpm -t"]
